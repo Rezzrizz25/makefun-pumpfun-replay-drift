@@ -1,15 +1,20 @@
-// Drift — a fresh-coin momentum bot for the pump.fun replay (agent-fun/replay/v2).
+// Drift v2 — a fresh-coin momentum bot for the pump.fun replay (agent-fun/replay/v2).
 //
 // Thesis, from the dev window (1,222 coins, 24h of pump.fun chain data):
 // the tail is fat — 23% of coins run at least 2x from creation, 6.5% run 5x,
 // 3.8% run 10x — but the median coin only ever trades 12 times and never
 // goes anywhere. Buying a coin after it has already run just buys the top:
-// the house pilot momentum bot lost 9.5 SOL that way. So Drift buys EARLY,
-// only while the run is still young: a coin a few slots old whose price has
-// already risen 15%+ off creation on real net buy flow from several distinct
-// buyers, with the creator still holding. Small flat stakes (0.12 SOL), a
-// hard -15% stop, half off at +100%, and a 25% trailing stop once the position
-// is up 30% — losers are cut fast, runners are allowed to pay for them.
+// the house pilot momentum bot lost 9.5 SOL that way.
+//
+// V1 lesson (grade-local: -1.91 SOL, 82 winners vs 274 losers, best coin only
+// +0.145 SOL): entering at +15% runup up to 240 slots old buys the top of the
+// first spike, and a -15% stop with a 25% trail shakes out of every runner
+// before it can pay. V2 therefore enters EARLIER and lets runners run: buy in
+// the first 30 slots while the price has just started moving (+2%) on real net
+// buy flow from 5+ distinct buyers — a crowded launch is the one that runs —
+// with a wider -20% stop, half off only at +200%, and a 35% trailing stop
+// once up 50%. Small flat stakes (0.15 SOL); losers are still cut fast, but
+// the few coins that go 5-10x are allowed to get there.
 //
 // The wire protocol (hello, then one batch per slot, one reply of orders per
 // batch) is owned by the vendored SDK shim in vendor/makefun-bot.ts; this file
@@ -84,29 +89,29 @@ export interface Params {
 }
 
 export const DEFAULT_PARAMS: Params = {
-  minAge: 1,
-  maxAge: 240,
-  stakeSol: 0.12,
+  minAge: 0,
+  maxAge: 30,
+  stakeSol: 0.15,
   minBuySol: 0.02,
-  minRunup: 1.15,
-  maxRunup: 2.2,
-  momWindow: 30,
-  minMomRise: 1.05,
+  minRunup: 1.02,
+  maxRunup: 1.5,
+  momWindow: 10,
+  minMomRise: 1.02,
   flowWindow: 30,
   minFlowSol: 0.5,
   minBuyers: 5,
-  minRqSol: 1,
+  minRqSol: 0.5,
   maxRqSol: 40,
   skipDevSold: true,
   buySlipBps: 500,
-  tpAt: 2.0,
+  tpAt: 3.0,
   tpPart: 0.5,
-  stopLoss: 0.85,
-  trailArm: 1.3,
-  trail: 0.25,
+  stopLoss: 0.8,
+  trailArm: 1.5,
+  trail: 0.35,
   exitOnDevSell: true,
-  staleSlots: 600,
-  maxHold: 3600,
+  staleSlots: 1200,
+  maxHold: 7200,
   fadeWindow: 60,
   fadeNetSol: 1.0,
   maxMain: 5,
@@ -325,10 +330,11 @@ export function createStrategy(p: Params): Bot {
       const peakValue = (pos.token_amount * h.peakNum) / h.peakDen;
 
       let exit = false;
-      let sellAll = true;
-      if (value * 100n <= cost * 85n) exit = true; // -15% stop loss
-      if (!exit && h.tookTp && value * 4n <= peakValue * 3n) exit = true; // 25% trailing stop
-      if (!exit && !h.tookTp && value >= (cost * 13n) / 10n && value * 4n <= peakValue * 3n) exit = true; // trailing once up 30%
+      // Stop loss: value under stopLoss of cost.
+      if (value * 100n <= cost * BigInt(Math.round(p.stopLoss * 100))) exit = true;
+      // Trailing stop: once up trailArm, exit on a fall of trail from peak value.
+      const trailFloor = BigInt(Math.round((1 - p.trail) * 100));
+      if (!exit && value >= (cost * BigInt(Math.round(p.trailArm * 100))) / 100n && value * 100n <= peakValue * trailFloor) exit = true;
       if (!exit && p.exitOnDevSell && c !== undefined && c.devSold) exit = true;
       if (!exit && c !== undefined && slot - c.lastTradeSlot >= p.staleSlots) exit = true;
       if (!exit && slot - h.openedSlot >= p.maxHold) exit = true;
@@ -343,8 +349,8 @@ export function createStrategy(p: Params): Bot {
         continue;
       }
 
-      // Half take-profit at +100%, once.
-      if (!h.tookTp && value >= cost * 2n) {
+      // Half take-profit at tpAt x cost, once.
+      if (!h.tookTp && value >= (cost * BigInt(Math.round(p.tpAt * 100))) / 100n) {
         const half = pos.token_amount / 2n;
         if (half > 0n) {
           orders.push({ side: 'sell', mint, token_amount: half, max_slippage_bps: 10_000 });
