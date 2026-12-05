@@ -20,9 +20,9 @@ Buy young coins showing early momentum, cut losers fast, let runners pay:
   real reserves and the creator still holding.
 - **Size:** 0.15 SOL per coin, capped at 1% of the coin's real SOL reserve per
   reply and by free cash; at most 5 open positions.
-- **Pyramid:** each time a held coin rises 15% above the last buy on
-  still-positive flow, add another 0.2 SOL (up to 4 adds), so winners grow to
-  5x the size of losers.
+- **Pyramid:** each time a held coin rises 25% above the last buy on
+  still-positive flow, add another 0.15 SOL (up to 3 adds), so winners grow to
+  4x the size of losers.
 - **Exits:** −20% stop loss; sell half at +200%; 40% trailing stop once up 50%;
   exit on creator sell, on net-flow fade, on 1,200-slot staleness, or after
   7,200 slots. A late-window probe backstop keeps the 20-coin guardrail met.

@@ -1,4 +1,4 @@
-// Drift v4 — a fresh-coin momentum bot for the pump.fun replay (agent-fun/replay/v2).
+// Drift v3 — a fresh-coin momentum bot for the pump.fun replay (agent-fun/replay/v2).
 //
 // Thesis, from the dev window (1,222 coins, 24h of pump.fun chain data):
 // the tail is fat — 23% of coins run at least 2x from creation, 6.5% run 5x,
@@ -13,17 +13,13 @@
 // to -0.23 SOL over 151 coins — the shape is right but flat stakes still lose:
 // 80% of coins lose a little and the 20% that win are not big enough.
 //
-// V3 therefore filters entries harder (only crowded launches: 8+ distinct
-// buyers, 2+ SOL of net buy flow in the opening tape) and pyramids into
-// runners, so winners grow to several times the size of losers while losers
-// stay one flat stake. The 1%-of-real-reserve cap does the real sizing — a
-// coin's adds only grow as its reserves grow. V3 scored -0.12 SOL over 71
-// coins, but only 0.4 adds filled per coin on average.
-//
-// V4: the +25% add step is too slow to catch runners, and the -1 SOL fade
-// exit shakes winners out on normal pullbacks. V4 adds sooner (+15%, 5 slots,
-// up to 4 adds of 0.2 SOL), widens the fade exit to -2 SOL, and lets
-// positions live 14,400 slots so runners can run toward completion.
+// V3 therefore does two things. First, it filters entries harder: only crowded
+// launches (8+ distinct buyers, 2+ SOL of net buy flow in the opening tape),
+// the launches the data says actually run. Second, it pyramids into runners:
+// each time a held coin's price rises 25% above the last buy on still-positive
+// flow, it adds another stake (up to 3 adds), so winners grow to 4x the size
+// of losers while losers stay one flat stake. The 1%-of-real-reserve cap does
+// the real sizing — a coin's adds only grow as its reserves grow.
 //
 // The wire protocol (hello, then one batch per slot, one reply of orders per
 // batch) is owned by the vendored SDK shim in vendor/makefun-bot.ts; this file
@@ -110,7 +106,7 @@ export interface Params {
 export const DEFAULT_PARAMS: Params = {
   minAge: 0,
   maxAge: 30,
-  stakeSol: 0.2,
+  stakeSol: 0.15,
   minBuySol: 0.02,
   minRunup: 1.02,
   maxRunup: 1.5,
@@ -130,13 +126,13 @@ export const DEFAULT_PARAMS: Params = {
   trail: 0.4,
   exitOnDevSell: true,
   staleSlots: 1200,
-  maxHold: 14400,
+  maxHold: 7200,
   fadeWindow: 60,
-  fadeNetSol: 2.0,
-  maxAdds: 4,
-  addSol: 0.2,
-  addStep: 1.15,
-  addDelay: 5,
+  fadeNetSol: 1.0,
+  maxAdds: 3,
+  addSol: 0.15,
+  addStep: 1.25,
+  addDelay: 10,
   addNetSol: 0.5,
   maxMain: 5,
   targetCoins: 20,
