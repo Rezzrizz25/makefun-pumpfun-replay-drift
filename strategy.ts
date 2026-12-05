@@ -1,4 +1,4 @@
-// Drift v2 — a fresh-coin momentum bot for the pump.fun replay (agent-fun/replay/v2).
+// Drift v3 — a fresh-coin momentum bot for the pump.fun replay (agent-fun/replay/v2).
 //
 // Thesis, from the dev window (1,222 coins, 24h of pump.fun chain data):
 // the tail is fat — 23% of coins run at least 2x from creation, 6.5% run 5x,
@@ -9,12 +9,17 @@
 // V1 lesson (grade-local: -1.91 SOL, 82 winners vs 274 losers, best coin only
 // +0.145 SOL): entering at +15% runup up to 240 slots old buys the top of the
 // first spike, and a -15% stop with a 25% trail shakes out of every runner
-// before it can pay. V2 therefore enters EARLIER and lets runners run: buy in
-// the first 30 slots while the price has just started moving (+2%) on real net
-// buy flow from 5+ distinct buyers — a crowded launch is the one that runs —
-// with a wider -20% stop, half off only at +200%, and a 35% trailing stop
-// once up 50%. Small flat stakes (0.15 SOL); losers are still cut fast, but
-// the few coins that go 5-10x are allowed to get there.
+// before it can pay. V2 (enter in the first 30 slots, wider exits) improved
+// to -0.23 SOL over 151 coins — the shape is right but flat stakes still lose:
+// 80% of coins lose a little and the 20% that win are not big enough.
+//
+// V3 therefore does two things. First, it filters entries harder: only crowded
+// launches (8+ distinct buyers, 2+ SOL of net buy flow in the opening tape),
+// the launches the data says actually run. Second, it pyramids into runners:
+// each time a held coin's price rises 25% above the last buy on still-positive
+// flow, it adds another stake (up to 3 adds), so winners grow to 4x the size
+// of losers while losers stay one flat stake. The 1%-of-real-reserve cap does
+// the real sizing — a coin's adds only grow as its reserves grow.
 //
 // The wire protocol (hello, then one batch per slot, one reply of orders per
 // batch) is owned by the vendored SDK shim in vendor/makefun-bot.ts; this file
@@ -77,6 +82,16 @@ export interface Params {
   /** Exit when the recent net flow falls below minus this many SOL. */
   fadeWindow: number;
   fadeNetSol: number;
+  /** Buys after the first one, each on a later batch, while the coin keeps qualifying. */
+  maxAdds: number;
+  /** SOL per add (each still capped at 1% of real SOL). */
+  addSol: number;
+  /** An add needs the price at least this far above the previous buy's price. */
+  addStep: number;
+  /** An add waits this many slots after the previous buy filled. */
+  addDelay: number;
+  /** An add needs the recent net flow at least this (SOL). */
+  addNetSol: number;
   /** Most sniper positions open at once (the rest of caps.max_open_positions is for probes). */
   maxMain: number;
   /** Guardrail pacing: distinct coins and elapsed slots before probes start. */
@@ -98,8 +113,8 @@ export const DEFAULT_PARAMS: Params = {
   momWindow: 10,
   minMomRise: 1.02,
   flowWindow: 30,
-  minFlowSol: 0.5,
-  minBuyers: 5,
+  minFlowSol: 2.0,
+  minBuyers: 8,
   minRqSol: 0.5,
   maxRqSol: 40,
   skipDevSold: true,
@@ -108,12 +123,17 @@ export const DEFAULT_PARAMS: Params = {
   tpPart: 0.5,
   stopLoss: 0.8,
   trailArm: 1.5,
-  trail: 0.35,
+  trail: 0.4,
   exitOnDevSell: true,
   staleSlots: 1200,
   maxHold: 7200,
   fadeWindow: 60,
   fadeNetSol: 1.0,
+  maxAdds: 3,
+  addSol: 0.15,
+  addStep: 1.25,
+  addDelay: 10,
+  addNetSol: 0.5,
   maxMain: 5,
   targetCoins: 20,
   probeAfterSlots: 250000,
@@ -152,6 +172,11 @@ interface Held {
   tookTp: boolean;
   isProbe: boolean;
   probeSellSlot: number;
+  /** Price and slot of the last buy that filled on this coin; adds count. */
+  lastBuyNum: bigint;
+  lastBuyDen: bigint;
+  lastBuySlot: number;
+  adds: number;
 }
 
 /** Price ratio a/b >= x (x as a float like 1.15) using only bigint math. */
@@ -284,6 +309,7 @@ export function createStrategy(p: Params): Bot {
     const slot = state.slot;
 
     // Sync the held book with the account the harness reports.
+    const freshMints = new Set<Pubkey>();
     for (const mint of [...held.keys()]) {
       if (!state.positions.has(mint)) {
         held.delete(mint);
@@ -301,12 +327,29 @@ export function createStrategy(p: Params): Bot {
           tookTp: false,
           isProbe: probeOpen === mint,
           probeSellSlot: slot + p.probeHold,
+          lastBuyNum: price.num,
+          lastBuyDen: price.den,
+          lastBuySlot: slot,
+          adds: 0,
         });
+        // The entry buy filled in this same batch: it is not an add.
+        freshMints.add(mint);
       }
     }
     for (const f of batch.fills) {
       if (f.status !== 'filled') continue;
-      if (f.side === 'buy') boughtMints.add(f.mint);
+      if (f.side === 'buy') {
+        boughtMints.add(f.mint);
+        // A buy that filled reprices the pyramid base for this coin.
+        const h = held.get(f.mint);
+        const price = priceNow(state, f.mint);
+        if (h !== undefined && price !== null && !freshMints.has(f.mint)) {
+          h.lastBuyNum = price.num;
+          h.lastBuyDen = price.den;
+          h.lastBuySlot = f.slot;
+          if (h.adds < p.maxAdds) h.adds += 1;
+        }
+      }
       if (f.side === 'sell') soldMints.add(f.mint);
     }
     const distinctRoundTrips = [...boughtMints].filter((m) => soldMints.has(m)).length;
@@ -400,6 +443,30 @@ export function createStrategy(p: Params): Bot {
         if (size > headroom) size = headroom;
         if (size < sol(p.minBuySol)) continue;
         orders.push({ side: 'buy', mint: c.mint, quote_lamports: size, max_slippage_bps: p.buySlipBps });
+      }
+    }
+
+    // ---- Pyramids: add to runners while the price keeps climbing on flow. ----
+    // Winners grow to (1 + maxAdds)x the flat stake; losers stay one stake.
+    if (orders.length < cap) {
+      for (const [mint, h] of held.entries()) {
+        if (orders.length >= cap) break;
+        if (h.isProbe || h.adds >= p.maxAdds) continue;
+        const c = coins.get(mint);
+        if (c === undefined || c.complete || c.devSold) continue;
+        if (slot - h.lastBuySlot < p.addDelay) continue;
+        const price = priceNow(state, mint);
+        if (price === null) continue;
+        // Price at least addStep above the last buy's price.
+        if (!ratioGte(price.num * h.lastBuyDen, price.den * h.lastBuyNum, p.addStep)) continue;
+        if (flowOver(c, slot, p.flowWindow).net < sol(p.addNetSol)) continue;
+        let size = sol(p.addSol);
+        const capLamports = state.maxBuyLamports(mint);
+        if (size > capLamports) size = capLamports;
+        const headroom = state.freeCashLamports() - sol(0.5) - state.txFeeLamports();
+        if (size > headroom) size = headroom;
+        if (size < sol(p.minBuySol)) continue;
+        orders.push({ side: 'buy', mint, quote_lamports: size, max_slippage_bps: p.buySlipBps });
       }
     }
 
